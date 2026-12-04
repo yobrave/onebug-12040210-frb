@@ -1,35 +1,65 @@
-"""Stage the Fridge Raid Breakfast entry for the make.fun gate scorer."""
+"""Fridge Raid Breakfast entry writer.
+
+Reads the recipe text that sits next to this file and writes the same bytes
+to the sandbox output directory, refusing anything the gate would refuse.
+"""
+
+from pathlib import Path
+import hashlib
 import json
 import os
-import shutil
-from pathlib import Path
 
-GATE_MIN, GATE_MAX = 1, 1000
-HERE = Path(__file__).resolve().parent
+TEXT_NAME = "entry.txt"
+CHAR_LIMIT = 1000
 
 
-def checks(text):
-    return {
-        "nonempty": bool(text.strip()),
-        "within_limit": GATE_MIN <= len(text) <= GATE_MAX,
-    }
+def source_path():
+    return Path(__file__).resolve().parent / TEXT_NAME
 
 
-def stage():
-    src = HERE / "entry.txt"
-    raw = src.read_text(encoding="utf-8")
-    audit = checks(raw)
-    audit["chars"] = len(raw)
-    audit["seed_words"] = len(raw.split())
-    if not all(audit.values()):
-        return {"ok": False, "audit": audit}
-    dest_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "out")
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / "entry.txt"
-    shutil.copyfile(src, dest)
-    return {"ok": True, "audit": audit, "staged": str(dest)}
+def read_recipe(path):
+    body = path.read_bytes().decode("utf-8")
+    if not body.strip():
+        raise ValueError("the recipe text is blank")
+    if len(body) > CHAR_LIMIT:
+        raise ValueError("recipe text is %d characters, the gate allows %d" % (len(body), CHAR_LIMIT))
+    return body
 
 
-receipt = stage()
-print(json.dumps(receipt, ensure_ascii=True))
-raise SystemExit(0 if receipt["ok"] else 1)
+def output_path():
+    chosen = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    folder = Path(chosen) if chosen else Path(__file__).resolve().parent / "out"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / TEXT_NAME
+
+
+def write_and_confirm(body, target):
+    payload = body.encode("utf-8")
+    target.write_bytes(payload)
+    echoed = target.read_bytes()
+    if echoed != payload:
+        raise ValueError("the written file does not read back byte for byte")
+    if echoed.decode("utf-8") != body:
+        raise ValueError("the written file does not decode back to the same text")
+    return hashlib.sha256(echoed).hexdigest(), len(echoed)
+
+
+def main():
+    try:
+        body = read_recipe(source_path())
+        target = output_path()
+        digest, written = write_and_confirm(body, target)
+    except Exception as trouble:
+        print(json.dumps({"status": "error", "detail": "%s: %s" % (type(trouble).__name__, trouble)}))
+        return 1
+    print(json.dumps({
+        "status": "written",
+        "path": str(target),
+        "characters": len(body),
+        "bytes": written,
+        "sha256": digest,
+    }))
+    return 0
+
+
+raise SystemExit(main())
